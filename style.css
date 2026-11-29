@@ -352,3 +352,15 @@ input[type=date]{-webkit-appearance:none;appearance:none}
 .led-amt{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;flex:0 0 auto}
 .led-amt.out{color:var(--danger)}
 .led-amt.in{color:var(--ok)}
+
+/* ---------- 数据体检 ---------- */
+.diag{max-height:58vh;overflow:auto;-webkit-overflow-scrolling:touch}
+.diag-h{font-size:12px;color:var(--muted);font-weight:600;letter-spacing:.4px;margin:14px 0 6px}
+.diag-h:first-child{margin-top:4px}
+.diag-row{padding:9px 11px;border-radius:10px;background:var(--card2);margin-bottom:7px}
+.diag-row.bad{background:#fdecea;box-shadow:inset 0 0 0 1px #f3c0ba}
+.diag-n{font-size:14px;font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.diag-tag{font-size:11px;font-weight:600;padding:1px 7px;border-radius:20px;background:rgba(0,0,0,.06);color:var(--muted)}
+.diag-row.bad .diag-tag{background:#f7d4cf;color:#b3261e}
+.diag-d{font-size:12.5px;color:var(--muted);margin-top:3px;line-height:1.5;word-break:break-all}
+.diag-w{font-size:12.5px;color:#b3261e;margin-top:4px;font-weight:600}

@@ -224,7 +224,9 @@ function reminders() {
   });
   var cur = periodOf(todayISO());
   var periods = [];
-  for (var i = -12; i <= 1; i++) periods.push(shiftPeriod(cur, i));
+  /* 只提醒到本月，不提前塞下个月：下月的项目一出现就容易被误点成「已还」，
+   * 结果下个月一开月就显示已还清，看着像没重置 */
+  for (var i = -12; i <= 0; i++) periods.push(shiftPeriod(cur, i));
   S.fixed.forEach(function (f) {
     if (!f.is_active) return;
     periods.forEach(function (p) {
@@ -233,7 +235,7 @@ function reminders() {
       var due = dueDateOf(p, f.pay_day);
       var rec = null;
       for (var j = 0; j < S.frecs.length; j++) {
-        if (S.frecs[j].fixed_payment_id === f.id && S.frecs[j].period === p) { rec = S.frecs[j]; break; }
+        if (S.frecs[j].fixed_payment_id === f.id && periodOf(S.frecs[j].period) === p) { rec = S.frecs[j]; break; }
       }
       if (rec && rec.status === 'paid') return;
       var d = daysFromToday(due);
@@ -397,8 +399,20 @@ function cardState(c) {
   var billDate = dueDateOf(cur, billDay);          /* 本月账单日：判断出账没 */
   var payDate = dueDateOf(cur, dueDay, billDay);   /* 对应还款日：还款日≤账单日时自动落到次月 */
   var dd = daysFromToday(billDate);
-  var hasThisMonth = false;
-  for (var i = 0; i < bills.length; i++) if (periodOf(bills[i].period) === cur) { hasThisMonth = true; break; }
+  var hasThisMonth = false, curBill = null;
+  for (var i = 0; i < bills.length; i++) {
+    if (periodOf(bills[i].period) === cur) { hasThisMonth = true; curBill = bills[i]; break; }
+  }
+
+  /* 本期账单金额是 0 → 说明金额没填，不能算「已还清」，退回待补录 */
+  if (hasThisMonth && curBill && (curBill.amount_cents || 0) <= 0) {
+    return {
+      type: 'missing', bill: curBill, amount: 0, label: '账单金额没填',
+      due: payDate, days: dd,
+      mark: billDate.slice(5), markUnit: '已出账',
+      btn: '补录金额', btnCls: 'todo'
+    };
+  }
 
   if (hasThisMonth) {
     return {
@@ -433,7 +447,7 @@ function fixedState(f) {
   var due = dueDateOf(cur, f.pay_day);
   var rec = null;
   for (var i = 0; i < S.frecs.length; i++) {
-    if (S.frecs[i].fixed_payment_id === f.id && S.frecs[i].period === cur) { rec = S.frecs[i]; break; }
+    if (S.frecs[i].fixed_payment_id === f.id && periodOf(S.frecs[i].period) === cur) { rec = S.frecs[i]; break; }
   }
   var paid = !!(rec && rec.status === 'paid');
   return {
@@ -700,7 +714,7 @@ function openMenu(id) {
       } else if (a === 'edit') {
         if (it.kind === 'card') cardForm(it.card); else fixedForm(it.fixed);
       } else if (a === 'unpay') {
-        unpayFixed(it.fixed.id, st.period);
+        unpayFixed(it.fixed.id, st.period, st.rec && st.rec.id);
       } else if (a === 'feewaive') {
         await setAnnualFeeWaived(it.card.id, true);
       } else if (a === 'feeunwaive') {
@@ -737,7 +751,8 @@ function mainAction(id) {
     else payFixed(it.fixed, st.period);
   } else if (st.type === 'missing') {
     var cur = periodOf(todayISO());
-    billForm({ card_id: it.card.id, period: cur, due_date: st.due });
+    /* 本期已有账单（比如金额没填）就编辑那一条，没有才新建 */
+    billForm(st.bill || { card_id: it.card.id, period: cur, due_date: st.due });
   } else {
     openMenu(id);
   }
@@ -821,6 +836,65 @@ function renderFixedSettingList() {
       fmt(f.amount_cents) + '</div></div>' +
       '<button class="btn sm" data-fixed="' + esc(f.id) + '">编辑</button></div>';
   }).join('');
+}
+
+/* 数据体检：把每张卡 / 每条固定支出本期的判定依据摊开，一眼看出为什么显示成那样 */
+function showDiag() {
+  var cur = periodOf(todayISO());
+  var rows = [];
+  var bad = 0;
+
+  rows.push('<div class="diag-h">信用卡 · ' + esc(cur) + '</div>');
+  var cardsOn = S.cards.filter(function (c) { return c.is_active !== false; });
+  if (!cardsOn.length) rows.push('<div class="diag-row"><div class="diag-d">没有启用的信用卡</div></div>');
+  cardsOn.forEach(function (c) {
+    var st = cardState(c);
+    var bill = null;
+    for (var i = 0; i < S.bills.length; i++) {
+      if (S.bills[i].card_id === c.id && periodOf(S.bills[i].period) === cur) { bill = S.bills[i]; break; }
+    }
+    var nm = (c.alias || c.bank || '信用卡') + (c.last4 ? ' ' + c.last4 : '');
+    var detail = bill
+      ? ('账单 ¥' + fmt(bill.amount_cents) + ' · 已还 ¥' + fmt(bill.paid_cents) + ' · 到期 ' + (bill.due_date || '未填'))
+      : '本期没有录账单';
+    var warn = '';
+    if (bill && (bill.amount_cents || 0) <= 0) { warn = '账单金额是 0，不算欠款，所以显示已还清'; bad++; }
+    else if (bill && (bill.paid_cents || 0) > (bill.amount_cents || 0)) { warn = '已还金额比账单金额还大，会被判成已还清'; bad++; }
+    rows.push('<div class="diag-row' + (warn ? ' bad' : '') + '">' +
+      '<div class="diag-n">' + esc(nm) + '<span class="diag-tag">' + esc(st.label) + '</span></div>' +
+      '<div class="diag-d">' + esc(detail) + '</div>' +
+      (warn ? '<div class="diag-w">' + esc(warn) + '</div>' : '') +
+      '</div>');
+  });
+
+  rows.push('<div class="diag-h">固定支出 · ' + esc(cur) + '</div>');
+  var fixedOn = S.fixed.filter(function (f) { return f.is_active !== false; });
+  if (!fixedOn.length) rows.push('<div class="diag-row"><div class="diag-d">没有启用的固定支出</div></div>');
+  fixedOn.forEach(function (f) {
+    var rec = null;
+    for (var j = 0; j < S.frecs.length; j++) {
+      if (S.frecs[j].fixed_payment_id === f.id && periodOf(S.frecs[j].period) === cur) { rec = S.frecs[j]; break; }
+    }
+    var st = fixedState(f);
+    var detail = rec
+      ? ('本月有记录 · ' + rec.status + ' · 实还 ¥' + fmt(rec.paid_cents || 0) + ' · 还款日 ' + (rec.paid_at || '-'))
+      : '本月没有还款记录';
+    rows.push('<div class="diag-row">' +
+      '<div class="diag-n">' + esc(f.name) + '<span class="diag-tag">' + esc(st ? st.btn : '停用') + '</span></div>' +
+      '<div class="diag-d">' + esc(detail) + '</div>' +
+      '<div class="diag-d">每月 ' + esc(f.pay_day) + ' 号 · ¥' + fmt(f.amount_cents) + '</div>' +
+      '</div>');
+  });
+
+  var root = $('#sheetRoot');
+  root.innerHTML = '<div class="sheet-mask" id="mask"><div class="sheet">' +
+    '<h3>数据体检' + (bad ? ' · ' + bad + ' 项异常' : '') + '</h3>' +
+    '<p class="small muted" style="margin:-6px 0 10px">看本期判定用的原始数字对不对。每月初按新月份重新算。</p>' +
+    '<div class="diag">' + rows.join('') + '</div>' +
+    '<button type="button" class="btn block" id="dClose">关闭</button>' +
+    '</div></div>';
+  $('#mask').onclick = function (e) { if (e.target.id === 'mask') closeSheet(); };
+  $('#dClose').onclick = closeSheet;
 }
 
 /* ============ 渲染：还款 ============ */
@@ -1435,9 +1509,13 @@ async function payFixed(f, period) {
     await loadAll(); render();
   });
 }
-async function unpayFixed(fid, period) {
+async function unpayFixed(fid, period, recId) {
   if (!confirm('撤销本月已还？')) return;
-  await sb('/rest/v1/fixed_payment_records?fixed_payment_id=eq.' + fid + '&period=eq.' + period, { method: 'DELETE' });
+  /* 有记录 id 就按 id 删，避免 period 格式有偏差时删不掉 */
+  var q = recId
+    ? ('id=eq.' + recId)
+    : ('fixed_payment_id=eq.' + fid + '&period=eq.' + period);
+  await sb('/rest/v1/fixed_payment_records?' + q, { method: 'DELETE' });
   await loadAll(); render();
 }
 
@@ -1462,6 +1540,7 @@ function bind() {
   $('#btnAddBill').onclick = function () { billForm(null); };
   $('#btnAddRep').onclick = function () { repForm(); };
   $('#btnAddFixed').onclick = function () { fixedForm(null); };
+  var bdg = $('#btnDiag'); if (bdg) bdg.onclick = showDiag;
 
   var bf2 = $('#btnAddFixed2');
   if (bf2) bf2.onclick = function () { fixedForm(null); };
