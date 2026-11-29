@@ -464,8 +464,12 @@ function cardState(c) {
 }
 
 /* 某条固定支出的当前状态
- * remind_days：到期前多少天开始变黄提醒（设 20 就提前 20 天进提醒状态）
- * 三种结果：funpaid 该还了 / fpending 还没到提醒日 / fcleared 本期已还
+ * remind_days：到期前多少天开始提醒（设 20 就提前 20 天）
+ * 四种结果：
+ *   funpaid   本期该还了（黄「还款」，算待还）
+ *   fpending  本期还没到提醒日（灰）
+ *   fupcoming 本期已还、下期已进提醒窗口（灰，只提示，不算待还、不给还款按钮）
+ *   fcleared  本期已还清（灰）
  */
 function fixedState(f) {
   if (!f || f.is_active === false) return null;
@@ -510,17 +514,21 @@ function fixedState(f) {
     };
   }
 
-  /* 2. 本期已还 → 看下期有没有进入提前提醒窗口 */
+  /* 2. 本期已还 → 看下期有没有进入提前提醒窗口
+   *    注意：下期提醒不算「待还」，不给黄色还款按钮，避免还成本期时点错成下期
+   */
   var next = shiftPeriod(cur, 1);
   if (inRange(next)) {
+    var recNext = recOf(next);
     var dueN = dueDateOf(next, f.pay_day);
     var dN = daysFromToday(dueN);
-    if (dN <= remind) {
+    var nextPaid = !!(recNext && recNext.status === 'paid');
+    if (!nextPaid && dN <= remind) {
       return {
-        type: 'funpaid', fixed: f, period: next, rec: null, upcoming: true,
-        amount: f.amount_cents || 0, label: '下期应还',
-        due: dueN, days: dN, mark: dueN.slice(5), markUnit: '',
-        btn: '还款', btnCls: 'pay'
+        type: 'fupcoming', fixed: f, period: next, rec: null,
+        amount: 0, label: '下期待还',
+        due: dueN, days: dN, mark: dueN.slice(5), markUnit: '天后到期',
+        btn: '下期 ' + dueN.slice(5), btnCls: 'done'
       };
     }
   }
@@ -543,7 +551,7 @@ function fixedState(f) {
 function boardLevel(st) {
   if (st.type === 'unpaid' || st.type === 'funpaid') return 0;
   if (st.type === 'missing') return 1;
-  if (st.type === 'pending' || st.type === 'fpending') return 2;
+  if (st.type === 'pending' || st.type === 'fpending' || st.type === 'fupcoming') return 2;
   return 3;   /* 已还清 / 本期无账单，都沉底 */
 }
 
@@ -589,7 +597,7 @@ function daysHTML(st) {
   if (st.type === 'cleared' && st.nextIn > 0) {
     return '<div class="cc-days"><div class="cc-d">' + st.nextIn + '</div><div class="cc-dt">天后出账<b>' + esc(st.mark) + '</b></div></div>';
   }
-  if (st.type === 'fpending') {
+  if (st.type === 'fpending' || st.type === 'fupcoming') {
     return '<div class="cc-days"><div class="cc-d">' + d + '</div><div class="cc-dt">天后到期<b>' + esc(st.mark) + '</b></div></div>';
   }
   return '<div class="cc-days"><div class="cc-d sm">' + esc(st.mark || '') + '</div><div class="cc-dt">' + esc(st.markUnit || '已出账') + '</div></div>';
@@ -768,13 +776,11 @@ function openMenu(id) {
     rows.push({ a: 'reps', t: '查看还款记录' });
   } else {
     if (st.type === 'funpaid') {
-      rows.push({
-        a: 'pay',
-        t: st.upcoming ? ('标记 ' + st.period + ' 已还') : '标记本月已还',
-        s: st.upcoming ? ('提前还下一期，到期 ' + st.due.slice(5)) : '输入实还金额'
-      });
+      rows.push({ a: 'pay', t: '标记本月已还', s: '输入实还金额' });
     } else if (st.type === 'fcleared') {
       rows.push({ a: 'unpay', t: '撤销本月已还' });
+    } else if (st.type === 'fupcoming') {
+      rows.push({ a: 'pay', t: '提前还 ' + st.period + ' 这一期', s: '到期 ' + st.due.slice(5) + '，还没到日子，也可以先记' });
     } else {
       rows.push({ a: 'pay', t: '提前标记本月已还', s: '还没到提醒日，也可以先记' });
     }
