@@ -404,13 +404,13 @@ function cardState(c) {
     if (periodOf(bills[i].period) === cur) { hasThisMonth = true; curBill = bills[i]; break; }
   }
 
-  /* 本期账单金额是 0 → 说明金额没填，不能算「已还清」，退回待补录 */
+  /* 本期账单金额是 0 → 本期确实没有账单，无需还款（不是没填） */
   if (hasThisMonth && curBill && (curBill.amount_cents || 0) <= 0) {
     return {
-      type: 'missing', bill: curBill, amount: 0, label: '账单金额没填',
+      type: 'nopay', bill: curBill, amount: 0, label: '本期无账单',
       due: payDate, days: dd,
-      mark: billDate.slice(5), markUnit: '已出账',
-      btn: '补录金额', btnCls: 'todo'
+      mark: billDate.slice(5), markUnit: '本期无账单',
+      btn: '本期无需还款', btnCls: 'done'
     };
   }
 
@@ -471,7 +471,7 @@ function boardLevel(st) {
   if (st.type === 'unpaid' || st.type === 'funpaid') return 0;
   if (st.type === 'missing') return 1;
   if (st.type === 'pending') return 2;
-  return 3;
+  return 3;   /* 已还清 / 本期无账单，都沉底 */
 }
 
 function boardItems() {
@@ -507,6 +507,9 @@ function daysHTML(st) {
   if (st.type === 'pending') {
     if (d === 0) return '<div class="cc-days"><div class="cc-d sm">今</div><div class="cc-dt">天出账<b>' + esc(st.mark) + '</b></div></div>';
     return '<div class="cc-days"><div class="cc-d">' + d + '</div><div class="cc-dt">天后出账<b>' + esc(st.mark) + '</b></div></div>';
+  }
+  if (st.type === 'nopay') {
+    return '<div class="cc-days"><div class="cc-d sm">0</div><div class="cc-dt">本期无账单</div></div>';
   }
   return '<div class="cc-days"><div class="cc-d sm">' + esc(st.mark || '') + '</div><div class="cc-dt">' + esc(st.markUnit || '已出账') + '</div></div>';
 }
@@ -655,8 +658,8 @@ function openMenu(id) {
     if (st.type === 'unpaid') {
       rows.push({ a: 'pay', t: '标记已还金额', s: '输入已还金额，剩余未还会自动换算' });
     }
-    if (st.type === 'cleared') {
-      rows.push({ a: 'billnew', t: '提前录入下期账单', s: '本期已还清，也可以先记下一期' });
+    if (st.type === 'cleared' || st.type === 'nopay') {
+      rows.push({ a: 'billnew', t: '提前录入下期账单', s: '本期没有要还的，也可以先记下一期' });
       rows.push({ a: 'bill', t: '修改本期账单', s: '账单金额、已还金额、到期日' });
     } else if (st.bill) {
       rows.push({ a: 'bill', t: '修改本期账单', s: '账单金额、已还金额、到期日' });
@@ -858,8 +861,7 @@ function showDiag() {
       ? ('账单 ¥' + fmt(bill.amount_cents) + ' · 已还 ¥' + fmt(bill.paid_cents) + ' · 到期 ' + (bill.due_date || '未填'))
       : '本期没有录账单';
     var warn = '';
-    if (bill && (bill.amount_cents || 0) <= 0) { warn = '账单金额是 0，不算欠款，所以显示已还清'; bad++; }
-    else if (bill && (bill.paid_cents || 0) > (bill.amount_cents || 0)) { warn = '已还金额比账单金额还大，会被判成已还清'; bad++; }
+    if (bill && (bill.paid_cents || 0) > (bill.amount_cents || 0)) { warn = '已还金额比账单金额还大，会被判成已还清'; bad++; }
     rows.push('<div class="diag-row' + (warn ? ' bad' : '') + '">' +
       '<div class="diag-n">' + esc(nm) + '<span class="diag-tag">' + esc(st.label) + '</span></div>' +
       '<div class="diag-d">' + esc(detail) + '</div>' +
@@ -1358,7 +1360,7 @@ function billForm(b) {
       options: S.cards.map(function (c) { return { value: c.id, label: c.alias || c.bank }; })
     },
     { key: 'period', label: '账期（YYYY-MM）', type: 'text', value: b.period || periodOf(todayISO()), placeholder: '2026-11' },
-    { key: 'amount', label: '账单金额（元）', type: 'money', value: b.amount_cents ? (b.amount_cents / 100) : '' },
+    { key: 'amount', label: '账单金额（元，本期无账单就填 0）', type: 'money', value: b.amount_cents ? (b.amount_cents / 100) : '' },
     { key: 'paid', label: '已还金额（元，改账期会自动清零）', type: 'money', value: b.paid_cents ? (b.paid_cents / 100) : '' },
     { key: 'min', label: '最低还款（元）', type: 'money', value: b.min_cents ? (b.min_cents / 100) : '' },
     { key: 'due_date', label: '到期还款日（自动算，可改）', type: 'date', value: dDue },
