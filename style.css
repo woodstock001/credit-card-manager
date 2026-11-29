@@ -261,7 +261,7 @@ input[type=date]{-webkit-appearance:none;appearance:none}
 .cc-btn:active{transform:scale(.97)}
 .cc-btn.pay{background:#e0a13c;border-color:#e0a13c;color:#fff}
 .cc-btn.done{background:var(--card2);border-color:var(--line);color:var(--muted);font-weight:600;font-size:12.5px}
-.cc-btn.todo{background:var(--warn-soft);border-color:var(--warn);color:var(--warn);font-weight:600;font-size:12.5px}
+.cc-btn.todo{background:#e0a13c;border-color:#e0a13c;color:#fff;font-size:13.5px}
 
 /* 未出账 / 已还清的整块淡一点 */
 .cc.dimmed .cc-head{opacity:.82}

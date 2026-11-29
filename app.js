@@ -394,31 +394,32 @@ function cardState(c) {
   }
 
   /* 2. 无欠款 → 看出账状态 */
-  var thisBillDate = dueDateOf(cur, billDay);
-  var dd = daysFromToday(thisBillDate);
+  var billDate = dueDateOf(cur, billDay);          /* 本月账单日：判断出账没 */
+  var payDate = dueDateOf(cur, dueDay, billDay);   /* 对应还款日：还款日≤账单日时自动落到次月 */
+  var dd = daysFromToday(billDate);
   var hasThisMonth = false;
   for (var i = 0; i < bills.length; i++) if (periodOf(bills[i].period) === cur) { hasThisMonth = true; break; }
 
   if (hasThisMonth) {
     return {
       type: 'cleared', bill: bills[0], amount: 0, label: '本期已还清',
-      due: thisBillDate, days: dd,
-      mark: thisBillDate.slice(5), markUnit: '已出账',
+      due: payDate, days: dd,
+      mark: billDate.slice(5), markUnit: '已出账',
       btn: '本期已还清', btnCls: 'done'
     };
   }
   if (dd <= 0) {
     return {
       type: 'missing', amount: 0, label: '待录入账单',
-      due: thisBillDate, days: dd,
-      mark: thisBillDate.slice(5), markUnit: '已出账',
-      btn: '去录入', btnCls: 'todo'
+      due: payDate, days: dd,
+      mark: billDate.slice(5), markUnit: '已出账',
+      btn: '录入账单', btnCls: 'todo'
     };
   }
   return {
     type: 'pending', amount: 0, label: '未出账单',
-    due: thisBillDate, days: dd,
-    mark: thisBillDate.slice(5), markUnit: '天后出账',
+    due: payDate, days: dd,
+    mark: billDate.slice(5), markUnit: '天后出账',
     btn: '本期无需还', btnCls: 'done'
   };
 }
@@ -641,7 +642,7 @@ function openMenu(id) {
       rows.push({ a: 'pay', t: '标记已还金额', s: '输入已还金额，剩余未还会自动换算' });
     }
     if (st.type === 'cleared') {
-      rows.push({ a: 'billnew', t: '录入下期账单', s: '本期已还清，记下一期的金额' });
+      rows.push({ a: 'billnew', t: '提前录入下期账单', s: '本期已还清，也可以先记下一期' });
       rows.push({ a: 'bill', t: '修改本期账单', s: '账单金额、已还金额、到期日' });
     } else if (st.bill) {
       rows.push({ a: 'bill', t: '修改本期账单', s: '账单金额、已还金额、到期日' });
