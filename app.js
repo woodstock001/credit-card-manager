@@ -224,9 +224,8 @@ function reminders() {
   });
   var cur = periodOf(todayISO());
   var periods = [];
-  /* 只提醒到本月，不提前塞下个月：下月的项目一出现就容易被误点成「已还」，
-   * 结果下个月一开月就显示已还清，看着像没重置 */
-  for (var i = -12; i <= 0; i++) periods.push(shiftPeriod(cur, i));
+  /* 含下期：只有真正进入「提前 N 天提醒」窗口的才会被列出来 */
+  for (var i = -12; i <= 1; i++) periods.push(shiftPeriod(cur, i));
   S.fixed.forEach(function (f) {
     if (!f.is_active) return;
     periods.forEach(function (p) {
@@ -240,6 +239,9 @@ function reminders() {
       if (rec && rec.status === 'paid') return;
       var d = daysFromToday(due);
       if (d < -60) return;
+      /* 提前提醒：没到提醒窗口就先不打扰 */
+      var rm = f.remind_days == null ? 5 : (parseInt(f.remind_days, 10) || 0);
+      if (d > rm) return;
       out.push({
         kind: 'fixed', key: 'f:' + f.id + ':' + p, title: f.name,
         sub: p + ' 月供', due: due, days: d, amount: f.amount_cents,
@@ -438,25 +440,73 @@ function cardState(c) {
   };
 }
 
-/* 某条固定支出的本月状态 */
+/* 某条固定支出的当前状态
+ * remind_days：到期前多少天开始变黄提醒（设 20 就提前 20 天进提醒状态）
+ * 三种结果：funpaid 该还了 / fpending 还没到提醒日 / fcleared 本期已还
+ */
 function fixedState(f) {
   if (!f || f.is_active === false) return null;
   var cur = periodOf(todayISO());
-  if (f.start_period && cur < f.start_period) return null;
-  if (f.end_period && cur > f.end_period) return null;
-  var due = dueDateOf(cur, f.pay_day);
-  var rec = null;
-  for (var i = 0; i < S.frecs.length; i++) {
-    if (S.frecs[i].fixed_payment_id === f.id && periodOf(S.frecs[i].period) === cur) { rec = S.frecs[i]; break; }
+  var remind = f.remind_days == null ? 5 : (parseInt(f.remind_days, 10) || 0);
+
+  function inRange(p) {
+    if (f.start_period && p < f.start_period) return false;
+    if (f.end_period && p > f.end_period) return false;
+    return true;
   }
-  var paid = !!(rec && rec.status === 'paid');
+  function recOf(p) {
+    for (var i = 0; i < S.frecs.length; i++) {
+      if (S.frecs[i].fixed_payment_id === f.id && periodOf(S.frecs[i].period) === p) return S.frecs[i];
+    }
+    return null;
+  }
+
+  if (!inRange(cur)) return null;
+
+  var recCur = recOf(cur);
+  var paidCur = !!(recCur && recCur.status === 'paid');
+  var dueCur = dueDateOf(cur, f.pay_day);
+  var dCur = daysFromToday(dueCur);
+
+  /* 1. 本期还没还 */
+  if (!paidCur) {
+    if (dCur <= remind) {
+      return {
+        type: 'funpaid', fixed: f, period: cur, rec: recCur,
+        amount: f.amount_cents || 0,
+        label: dCur < 0 ? '已逾期' : '本期应还',
+        due: dueCur, days: dCur, mark: dueCur.slice(5), markUnit: '',
+        btn: '还款', btnCls: 'pay'
+      };
+    }
+    return {
+      type: 'fpending', fixed: f, period: cur, rec: recCur,
+      amount: 0, label: '未到提醒日',
+      due: dueCur, days: dCur, mark: dueCur.slice(5), markUnit: '天后到期',
+      btn: '无需操作', btnCls: 'done'
+    };
+  }
+
+  /* 2. 本期已还 → 看下期有没有进入提前提醒窗口 */
+  var next = shiftPeriod(cur, 1);
+  if (inRange(next)) {
+    var dueN = dueDateOf(next, f.pay_day);
+    var dN = daysFromToday(dueN);
+    if (dN <= remind) {
+      return {
+        type: 'funpaid', fixed: f, period: next, rec: null, upcoming: true,
+        amount: f.amount_cents || 0, label: '下期应还',
+        due: dueN, days: dN, mark: dueN.slice(5), markUnit: '',
+        btn: '还款', btnCls: 'pay'
+      };
+    }
+  }
+
   return {
-    type: paid ? 'fcleared' : 'funpaid', fixed: f, period: cur, rec: rec,
-    amount: paid ? 0 : (f.amount_cents || 0),
-    label: paid ? '本期已还清' : '本期应还',
-    due: due, days: daysFromToday(due),
-    mark: due.slice(5), markUnit: paid ? '已还' : '',
-    btn: paid ? '本期已还' : '还款', btnCls: paid ? 'done' : 'pay'
+    type: 'fcleared', fixed: f, period: cur, rec: recCur,
+    amount: 0, label: '本期已还清',
+    due: dueCur, days: dCur, mark: dueCur.slice(5), markUnit: '已还',
+    btn: '本期已还', btnCls: 'done'
   };
 }
 
@@ -470,7 +520,7 @@ function fixedState(f) {
 function boardLevel(st) {
   if (st.type === 'unpaid' || st.type === 'funpaid') return 0;
   if (st.type === 'missing') return 1;
-  if (st.type === 'pending') return 2;
+  if (st.type === 'pending' || st.type === 'fpending') return 2;
   return 3;   /* 已还清 / 本期无账单，都沉底 */
 }
 
@@ -510,6 +560,9 @@ function daysHTML(st) {
   }
   if (st.type === 'nopay') {
     return '<div class="cc-days"><div class="cc-d sm">0</div><div class="cc-dt">本期无账单</div></div>';
+  }
+  if (st.type === 'fpending') {
+    return '<div class="cc-days"><div class="cc-d">' + d + '</div><div class="cc-dt">天后到期<b>' + esc(st.mark) + '</b></div></div>';
   }
   return '<div class="cc-days"><div class="cc-d sm">' + esc(st.mark || '') + '</div><div class="cc-dt">' + esc(st.markUnit || '已出账') + '</div></div>';
 }
@@ -574,9 +627,18 @@ function renderBills() {
     var id = (isCard ? 'c:' : 'f:') + (isCard ? it.card.id : it.fixed.id);
     BOARD[id] = it;
 
-    var amt = st.amount > 0
-      ? '<div class="cc-num">' + fmt(st.amount) + '</div>'
-      : '<div class="cc-num dim">--</div>';
+    /* 金额区：有欠款显示欠款；已还清显示本期账单额（灰），一眼看出这期是多少；
+     * 本期无账单显示 0.00；未出账/待录入才显示 -- */
+    var amt;
+    if (st.amount > 0) {
+      amt = '<div class="cc-num">' + fmt(st.amount) + '</div>';
+    } else if (st.type === 'cleared' && st.bill) {
+      amt = '<div class="cc-num dim">' + fmt(st.bill.amount_cents) + '</div>';
+    } else if (st.type === 'nopay') {
+      amt = '<div class="cc-num dim">0.00</div>';
+    } else {
+      amt = '<div class="cc-num dim">--</div>';
+    }
 
     return '<div class="cc' + (ov ? ' overdue' : '') + dimmed + '">' +
       '<div class="cc-head">' +
@@ -678,9 +740,15 @@ function openMenu(id) {
     rows.push({ a: 'reps', t: '查看还款记录' });
   } else {
     if (st.type === 'funpaid') {
-      rows.push({ a: 'pay', t: '标记本月已还', s: '输入实还金额' });
-    } else {
+      rows.push({
+        a: 'pay',
+        t: st.upcoming ? ('标记 ' + st.period + ' 已还') : '标记本月已还',
+        s: st.upcoming ? ('提前还下一期，到期 ' + st.due.slice(5)) : '输入实还金额'
+      });
+    } else if (st.type === 'fcleared') {
       rows.push({ a: 'unpay', t: '撤销本月已还' });
+    } else {
+      rows.push({ a: 'pay', t: '提前标记本月已还', s: '还没到提醒日，也可以先记' });
     }
     rows.push({ a: 'edit', t: '编辑这条固定支出', s: '金额、每月几号、起止年月' });
   }
@@ -844,12 +912,16 @@ function renderFixedSettingList() {
 /* 数据体检：把每张卡 / 每条固定支出本期的判定依据摊开，一眼看出为什么显示成那样 */
 function showDiag() {
   var cur = periodOf(todayISO());
-  var rows = [];
+  var rows = [], txt = [];
   var bad = 0;
 
   rows.push('<div class="diag-h">信用卡 · ' + esc(cur) + '</div>');
+  txt.push('【信用卡】' + cur);
   var cardsOn = S.cards.filter(function (c) { return c.is_active !== false; });
-  if (!cardsOn.length) rows.push('<div class="diag-row"><div class="diag-d">没有启用的信用卡</div></div>');
+  if (!cardsOn.length) {
+    rows.push('<div class="diag-row"><div class="diag-d">没有启用的信用卡</div></div>');
+    txt.push('（无）');
+  }
   cardsOn.forEach(function (c) {
     var st = cardState(c);
     var bill = null;
@@ -865,13 +937,22 @@ function showDiag() {
     rows.push('<div class="diag-row' + (warn ? ' bad' : '') + '">' +
       '<div class="diag-n">' + esc(nm) + '<span class="diag-tag">' + esc(st.label) + '</span></div>' +
       '<div class="diag-d">' + esc(detail) + '</div>' +
+      '<div class="diag-d">账单日 ' + esc(c.bill_day || 5) + ' · 还款日 ' + esc(c.due_day || 23) +
+        (bill ? (' · 账单 period=' + esc(bill.period) + ' status=' + esc(bill.status)) : '') + '</div>' +
       (warn ? '<div class="diag-w">' + esc(warn) + '</div>' : '') +
       '</div>');
+    txt.push(nm + ' ｜ ' + detail + ' ｜ 账单日' + (c.bill_day || 5) + '/还款日' + (c.due_day || 23) +
+      (bill ? (' ｜ period=' + bill.period + ' status=' + bill.status) : '') +
+      ' ｜ 判定=' + st.label + (warn ? ' ｜ 异常:' + warn : ''));
   });
 
   rows.push('<div class="diag-h">固定支出 · ' + esc(cur) + '</div>');
+  txt.push('【固定支出】' + cur);
   var fixedOn = S.fixed.filter(function (f) { return f.is_active !== false; });
-  if (!fixedOn.length) rows.push('<div class="diag-row"><div class="diag-d">没有启用的固定支出</div></div>');
+  if (!fixedOn.length) {
+    rows.push('<div class="diag-row"><div class="diag-d">没有启用的固定支出</div></div>');
+    txt.push('（无）');
+  }
   fixedOn.forEach(function (f) {
     var rec = null;
     for (var j = 0; j < S.frecs.length; j++) {
@@ -884,19 +965,40 @@ function showDiag() {
     rows.push('<div class="diag-row">' +
       '<div class="diag-n">' + esc(f.name) + '<span class="diag-tag">' + esc(st ? st.btn : '停用') + '</span></div>' +
       '<div class="diag-d">' + esc(detail) + '</div>' +
-      '<div class="diag-d">每月 ' + esc(f.pay_day) + ' 号 · ¥' + fmt(f.amount_cents) + '</div>' +
+      '<div class="diag-d">每月 ' + esc(f.pay_day) + ' 号 · ¥' + fmt(f.amount_cents) + ' · 提前 ' + esc(f.remind_days == null ? 5 : f.remind_days) + ' 天提醒</div>' +
       '</div>');
+    txt.push(f.name + ' ｜ 每月' + f.pay_day + '号 ¥' + fmt(f.amount_cents) + ' ｜ 提前' + (f.remind_days == null ? 5 : f.remind_days) + '天 ｜ ' +
+      (rec ? ('记录 period=' + rec.period + ' status=' + rec.status) : '无记录') +
+      ' ｜ 判定=' + (st ? st.label + '/' + st.btn : '停用'));
   });
+
+  txt.push('今天 ' + todayISO());
 
   var root = $('#sheetRoot');
   root.innerHTML = '<div class="sheet-mask" id="mask"><div class="sheet">' +
     '<h3>数据体检' + (bad ? ' · ' + bad + ' 项异常' : '') + '</h3>' +
     '<p class="small muted" style="margin:-6px 0 10px">看本期判定用的原始数字对不对。每月初按新月份重新算。</p>' +
     '<div class="diag">' + rows.join('') + '</div>' +
-    '<button type="button" class="btn block" id="dClose">关闭</button>' +
+    '<button type="button" class="btn block" id="dCopy" style="margin-top:10px">复制诊断信息</button>' +
+    '<button type="button" class="btn block" id="dClose" style="background:var(--card2);color:var(--text);margin-top:8px">关闭</button>' +
     '</div></div>';
   $('#mask').onclick = function (e) { if (e.target.id === 'mask') closeSheet(); };
   $('#dClose').onclick = closeSheet;
+  $('#dCopy').onclick = function () {
+    var t = txt.join('\n');
+    function fb() {
+      var ta = document.createElement('textarea');
+      ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      var okc = false;
+      try { okc = document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+      toast(okc ? '已复制，直接粘给我' : '复制失败，截个图也行');
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(t).then(function () { toast('已复制，直接粘给我'); }, fb);
+    } else fb();
+  };
 }
 
 /* ============ 渲染：还款 ============ */
