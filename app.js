@@ -640,8 +640,11 @@ function openMenu(id) {
     if (st.type === 'unpaid') {
       rows.push({ a: 'pay', t: '标记已还金额', s: '输入已还金额，剩余未还会自动换算' });
     }
-    if (st.bill) {
-      rows.push({ a: 'bill', t: '修改本期账单', s: '账单金额、最低还款、到期日' });
+    if (st.type === 'cleared') {
+      rows.push({ a: 'billnew', t: '录入下期账单', s: '本期已还清，记下一期的金额' });
+      rows.push({ a: 'bill', t: '修改本期账单', s: '账单金额、已还金额、到期日' });
+    } else if (st.bill) {
+      rows.push({ a: 'bill', t: '修改本期账单', s: '账单金额、已还金额、到期日' });
     } else {
       rows.push({ a: 'bill', t: '录入本期账单', s: '本期还没出账，也可以提前录' });
     }
@@ -686,6 +689,12 @@ function openMenu(id) {
         billForm(st.bill || {
           card_id: it.card.id, period: cur,
           due_date: dueDateOf(cur, it.card.due_day || 23, it.card.bill_day || 5)
+        });
+      } else if (a === 'billnew') {
+        var np = shiftPeriod(periodOf(todayISO()), 1);
+        billForm({
+          card_id: it.card.id, period: np,
+          due_date: dueDateOf(np, it.card.due_day || 23, it.card.bill_day || 5)
         });
       } else if (a === 'edit') {
         if (it.kind === 'card') cardForm(it.card); else fixedForm(it.fixed);
@@ -1275,6 +1284,7 @@ function billForm(b) {
     },
     { key: 'period', label: '账期（YYYY-MM）', type: 'text', value: b.period || periodOf(todayISO()), placeholder: '2026-11' },
     { key: 'amount', label: '账单金额（元）', type: 'money', value: b.amount_cents ? (b.amount_cents / 100) : '' },
+    { key: 'paid', label: '已还金额（元，改账期会自动清零）', type: 'money', value: b.paid_cents ? (b.paid_cents / 100) : '' },
     { key: 'min', label: '最低还款（元）', type: 'money', value: b.min_cents ? (b.min_cents / 100) : '' },
     { key: 'due_date', label: '到期还款日（自动算，可改）', type: 'date', value: dDue },
     { key: 'note', label: '备注', type: 'text', value: b.note || '' }
@@ -1285,9 +1295,12 @@ function billForm(b) {
       card_id: v.card_id, period: v.period, amount_cents: v.amount, min_cents: v.min || 0,
       due_date: v.due_date, note: v.note
     };
+    /* 账期一改就是新一期账单，已还金额必须清零，否则会继承上一期的「已还」 */
+    var periodChanged = !!(b.id && String(b.period || '') !== String(v.period || ''));
+    var paidCents = periodChanged ? 0 : (v.paid || 0);
+    body.paid_cents = paidCents;
+    body.status = (body.amount_cents > 0 && paidCents >= body.amount_cents) ? 'paid' : (paidCents > 0 ? 'partial' : 'unpaid');
     if (b.id) {
-      body.paid_cents = b.paid_cents || 0;
-      body.status = body.paid_cents >= body.amount_cents ? 'paid' : (body.paid_cents > 0 ? 'partial' : 'unpaid');
       await sb('/rest/v1/bills?id=eq.' + b.id, { method: 'PATCH', body: body });
     } else {
       await sb('/rest/v1/bills', { method: 'POST', body: body });
