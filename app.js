@@ -104,6 +104,20 @@ function toast(msg) {
 }
 function cardById(id) { for (var i = 0; i < S.cards.length; i++) if (S.cards[i].id === id) return S.cards[i]; return null; }
 function cardName(id) { var c = cardById(id); return c ? (c.alias || c.bank || '信用卡') : '已删除卡'; }
+/* 用到期还款日反推账期，用来纠正标错的账期
+ * 还款日的「日」<= 账单日 → 账期是上个月（还款日落在次月）；否则是本月
+ * 例：账单日 31、还款日 25、到期 2026-11-25 → 25 <= 31 → 账期 2026-10
+ */
+function periodFromDue(due, billDay) {
+  if (!due) return null;
+  var d = String(due).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return null;
+  var day = parseInt(d.slice(8, 10), 10);
+  var b = parseInt(billDay, 10) || 5;
+  var p = periodOf(d);
+  return day <= b ? shiftPeriod(p, -1) : p;
+}
+
 function billRemain(b) { return Math.max(0, (b.amount_cents || 0) - (b.paid_cents || 0)); }
 
 /* ============ 网络 ============ */
@@ -397,46 +411,55 @@ function cardState(c) {
     };
   }
 
-  /* 2. 无欠款 → 看出账状态 */
-  var billDate = dueDateOf(cur, billDay);          /* 本月账单日：判断出账没 */
-  var payDate = dueDateOf(cur, dueDay, billDay);   /* 对应还款日：还款日≤账单日时自动落到次月 */
-  var dd = daysFromToday(billDate);
-  var hasThisMonth = false, curBill = null;
+  /* 2. 无欠款 → 看「本期账期」的账单录没录
+   * 本期账期 = 最近一个已经过去的账单日所在的那个月
+   *   账单日 31 号、今天 11-29 → 本月账单日 11-30 还没到 → 本期账期是 10 月
+   *   10-31 出的账单就是 10 月账期，还款日 11-25
+   */
+  var billDate = dueDateOf(cur, billDay);              /* 本月账单日 */
+  var dd = daysFromToday(billDate);                    /* >0：本月账单日还没到 */
+  var thisPeriod = dd <= 0 ? cur : shiftPeriod(cur, -1);
+  var periodBillDate = dueDateOf(thisPeriod, billDay); /* 本期账期的出账日 */
+  var payDate = dueDateOf(thisPeriod, dueDay, billDay);/* 本期账期的还款日 */
+
+  var curBill = null;
   for (var i = 0; i < bills.length; i++) {
-    if (periodOf(bills[i].period) === cur) { hasThisMonth = true; curBill = bills[i]; break; }
+    if (periodOf(bills[i].period) === thisPeriod) { curBill = bills[i]; break; }
+  }
+  /* 账期可能标错了（录的时候默认填了当前自然月）：拿到期还款日反推一次兜底 */
+  if (!curBill) {
+    for (var j = 0; j < bills.length; j++) {
+      if (periodFromDue(bills[j].due_date, billDay) === thisPeriod) { curBill = bills[j]; break; }
+    }
   }
 
-  /* 本期账单金额是 0 → 本期确实没有账单，无需还款（不是没填） */
-  if (hasThisMonth && curBill && (curBill.amount_cents || 0) <= 0) {
+  /* 本期账单确实为 0 → 无需还款 */
+  if (curBill && (curBill.amount_cents || 0) <= 0) {
     return {
-      type: 'nopay', bill: curBill, amount: 0, label: '本期无账单',
-      due: payDate, days: dd,
-      mark: billDate.slice(5), markUnit: '本期无账单',
+      type: 'nopay', bill: curBill, amount: 0, label: '本期无账单', period: thisPeriod,
+      due: payDate, days: dd, nextIn: dd, nextBill: billDate,
+      mark: periodBillDate.slice(5), markUnit: '本期无账单',
       btn: '本期无需还款', btnCls: 'done'
     };
   }
 
-  if (hasThisMonth) {
+  /* 本期账单已录且已还清 */
+  if (curBill) {
     return {
-      type: 'cleared', bill: bills[0], amount: 0, label: '本期已还清',
-      due: payDate, days: dd,
-      mark: billDate.slice(5), markUnit: '已出账',
+      type: 'cleared', bill: curBill, amount: 0, label: '本期已还清', period: thisPeriod,
+      due: payDate, days: dd, nextIn: dd, nextBill: billDate,
+      mark: dd > 0 ? billDate.slice(5) : periodBillDate.slice(5),
+      markUnit: dd > 0 ? '天后出账' : '已出账',
       btn: '本期已还清', btnCls: 'done'
     };
   }
-  if (dd <= 0) {
-    return {
-      type: 'missing', amount: 0, label: '待录入账单',
-      due: payDate, days: dd,
-      mark: billDate.slice(5), markUnit: '已出账',
-      btn: '录入账单', btnCls: 'todo'
-    };
-  }
+
+  /* 本期账期的账单还没录 */
   return {
-    type: 'pending', amount: 0, label: '未出账单',
-    due: payDate, days: dd,
-    mark: billDate.slice(5), markUnit: '天后出账',
-    btn: '本期无需还', btnCls: 'done'
+    type: 'missing', amount: 0, label: '待录入账单', period: thisPeriod,
+    due: payDate, days: dd, nextBill: billDate,
+    mark: periodBillDate.slice(5), markUnit: '已出账',
+    btn: '录入账单', btnCls: 'todo'
   };
 }
 
@@ -529,8 +552,10 @@ function boardItems() {
   S.cards.forEach(function (c) {
     if (c.is_active === false) return;
     var st = cardState(c);
+    /* 已还清 / 本期无账单的卡，按「下次出账日」排，马上要出账的排在这一档最前 */
+    var k = ((st.type === 'cleared' || st.type === 'nopay') && st.nextBill) ? st.nextBill : st.due;
     out.push({
-      kind: 'card', card: c, st: st, key: st.due || '9999-99-99',
+      kind: 'card', card: c, st: st, key: k || '9999-99-99',
       lv: boardLevel(st)
     });
   });
@@ -560,6 +585,9 @@ function daysHTML(st) {
   }
   if (st.type === 'nopay') {
     return '<div class="cc-days"><div class="cc-d sm">0</div><div class="cc-dt">本期无账单</div></div>';
+  }
+  if (st.type === 'cleared' && st.nextIn > 0) {
+    return '<div class="cc-days"><div class="cc-d">' + st.nextIn + '</div><div class="cc-dt">天后出账<b>' + esc(st.mark) + '</b></div></div>';
   }
   if (st.type === 'fpending') {
     return '<div class="cc-days"><div class="cc-d">' + d + '</div><div class="cc-dt">天后到期<b>' + esc(st.mark) + '</b></div></div>';
@@ -771,13 +799,11 @@ function openMenu(id) {
         if (it.kind === 'card') paySheet(st.bill);
         else payFixed(it.fixed, st.period);
       } else if (a === 'bill') {
-        var cur = periodOf(todayISO());
         billForm(st.bill || {
-          card_id: it.card.id, period: cur,
-          due_date: dueDateOf(cur, it.card.due_day || 23, it.card.bill_day || 5)
+          card_id: it.card.id, period: st.period, due_date: st.due
         });
       } else if (a === 'billnew') {
-        var np = shiftPeriod(periodOf(todayISO()), 1);
+        var np = shiftPeriod(st.period, 1);
         billForm({
           card_id: it.card.id, period: np,
           due_date: dueDateOf(np, it.card.due_day || 23, it.card.bill_day || 5)
@@ -821,9 +847,8 @@ function mainAction(id) {
     if (it.kind === 'card') paySheet(st.bill);
     else payFixed(it.fixed, st.period);
   } else if (st.type === 'missing') {
-    var cur = periodOf(todayISO());
-    /* 本期已有账单（比如金额没填）就编辑那一条，没有才新建 */
-    billForm(st.bill || { card_id: it.card.id, period: cur, due_date: st.due });
+    /* 本期已有账单就编辑那一条，没有才新建；账期用本期账期，不用当前自然月 */
+    billForm(st.bill || { card_id: it.card.id, period: st.period, due_date: st.due });
   } else {
     openMenu(id);
   }
@@ -924,24 +949,37 @@ function showDiag() {
   }
   cardsOn.forEach(function (c) {
     var st = cardState(c);
-    var bill = null;
+    var bill = null, stray = null;
     for (var i = 0; i < S.bills.length; i++) {
-      if (S.bills[i].card_id === c.id && periodOf(S.bills[i].period) === cur) { bill = S.bills[i]; break; }
+      if (S.bills[i].card_id === c.id && periodOf(S.bills[i].period) === st.period) { bill = S.bills[i]; break; }
+    }
+    if (!bill) {
+      for (var m2 = 0; m2 < S.bills.length; m2++) {
+        if (S.bills[m2].card_id === c.id && periodFromDue(S.bills[m2].due_date, c.bill_day || 5) === st.period) { bill = S.bills[m2]; break; }
+      }
+    }
+    /* 本期账期没录，但当前自然月有一条 → 账期多半标错了 */
+    if (!bill) {
+      for (var k = 0; k < S.bills.length; k++) {
+        if (S.bills[k].card_id === c.id && periodOf(S.bills[k].period) === cur) { stray = S.bills[k]; break; }
+      }
     }
     var nm = (c.alias || c.bank || '信用卡') + (c.last4 ? ' ' + c.last4 : '');
     var detail = bill
       ? ('账单 ¥' + fmt(bill.amount_cents) + ' · 已还 ¥' + fmt(bill.paid_cents) + ' · 到期 ' + (bill.due_date || '未填'))
-      : '本期没有录账单';
+      : ('本期账期 ' + st.period + ' 还没有账单');
     var warn = '';
     if (bill && (bill.paid_cents || 0) > (bill.amount_cents || 0)) { warn = '已还金额比账单金额还大，会被判成已还清'; bad++; }
+    if (stray) { warn = '有一条 ' + stray.period + ' 的账单（¥' + fmt(stray.amount_cents) + '），但按账单日算本期账期是 ' + st.period + '，账期可能标错了'; bad++; }
     rows.push('<div class="diag-row' + (warn ? ' bad' : '') + '">' +
       '<div class="diag-n">' + esc(nm) + '<span class="diag-tag">' + esc(st.label) + '</span></div>' +
       '<div class="diag-d">' + esc(detail) + '</div>' +
-      '<div class="diag-d">账单日 ' + esc(c.bill_day || 5) + ' · 还款日 ' + esc(c.due_day || 23) +
-        (bill ? (' · 账单 period=' + esc(bill.period) + ' status=' + esc(bill.status)) : '') + '</div>' +
+      '<div class="diag-d">账单日 ' + esc(c.bill_day || 5) + ' 号 · 还款日 ' + esc(c.due_day || 23) + ' 号 · 本期账期 ' + esc(st.period) +
+        (bill ? (' · period=' + esc(bill.period) + ' status=' + esc(bill.status)) : '') + '</div>' +
       (warn ? '<div class="diag-w">' + esc(warn) + '</div>' : '') +
       '</div>');
     txt.push(nm + ' ｜ ' + detail + ' ｜ 账单日' + (c.bill_day || 5) + '/还款日' + (c.due_day || 23) +
+      ' ｜ 本期账期=' + st.period +
       (bill ? (' ｜ period=' + bill.period + ' status=' + bill.status) : '') +
       ' ｜ 判定=' + st.label + (warn ? ' ｜ 异常:' + warn : ''));
   });
