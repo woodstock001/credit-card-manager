@@ -457,7 +457,7 @@ function cardState(c) {
   /* 本期账期的账单还没录 */
   return {
     type: 'missing', amount: 0, label: '待录入账单', period: thisPeriod,
-    due: payDate, days: dd, nextBill: billDate,
+    due: payDate, days: daysFromToday(payDate), nextBill: billDate,
     mark: periodBillDate.slice(5), markUnit: '已出账',
     btn: '录入账单', btnCls: 'todo'
   };
@@ -548,11 +548,13 @@ function fixedState(f) {
  *   2 将要出账    → 按出账日
  *   3 已还清      → 沉到最下面
  */
+/* 列表分档：0 要还的（含待录入账单，统一按还款日近→远）
+ *          1 还没到日子（账单未出 / 未到提醒日）
+ *          2 已还清、本期无账单、下期待还，全部沉底 */
 function boardLevel(st) {
-  if (st.type === 'unpaid' || st.type === 'funpaid') return 0;
-  if (st.type === 'missing') return 1;
-  if (st.type === 'pending' || st.type === 'fpending' || st.type === 'fupcoming') return 2;
-  return 3;   /* 已还清 / 本期无账单，都沉底 */
+  if (st.type === 'unpaid' || st.type === 'funpaid' || st.type === 'missing') return 0;
+  if (st.type === 'pending' || st.type === 'fpending') return 1;
+  return 2;
 }
 
 function boardItems() {
@@ -563,14 +565,14 @@ function boardItems() {
     /* 已还清 / 本期无账单的卡，按「下次出账日」排，马上要出账的排在这一档最前 */
     var k = ((st.type === 'cleared' || st.type === 'nopay') && st.nextBill) ? st.nextBill : st.due;
     out.push({
-      kind: 'card', card: c, st: st, key: k || '9999-99-99',
+      kind: 'card', card: c, st: st, key: (k || '9999-99-99').slice(0, 10),
       lv: boardLevel(st)
     });
   });
   S.fixed.forEach(function (f) {
     var st = fixedState(f);
     if (!st) return;
-    out.push({ kind: 'fixed', fixed: f, st: st, key: st.due || '9999-99-99', lv: boardLevel(st) });
+    out.push({ kind: 'fixed', fixed: f, st: st, key: (st.due || '9999-99-99').slice(0, 10), lv: boardLevel(st) });
   });
   out.sort(function (a, b) {
     if (a.lv !== b.lv) return a.lv - b.lv;
@@ -585,6 +587,11 @@ function daysHTML(st) {
   if (st.type === 'unpaid' || st.type === 'funpaid') {
     if (d === 0) return '<div class="cc-days"><div class="cc-d sm">今</div><div class="cc-dt">天到期<b>' + esc(st.due.slice(5)) + '</b></div></div>';
     if (d < 0) return '<div class="cc-days"><div class="cc-d red">' + (-d) + '</div><div class="cc-dt">天前逾期<b>' + esc(st.due.slice(5)) + '</b></div></div>';
+    return '<div class="cc-days"><div class="cc-d">' + d + '</div><div class="cc-dt">天后到期<b>' + esc(st.due.slice(5)) + '</b></div></div>';
+  }
+  if (st.type === 'missing') {
+    if (d === 0) return '<div class="cc-days"><div class="cc-d sm">今</div><div class="cc-dt">天到期<b>' + esc(st.due.slice(5)) + '</b></div></div>';
+    if (d < 0) return '<div class="cc-days"><div class="cc-d red">' + (-d) + '</div><div class="cc-dt">天前到期<b>' + esc(st.due.slice(5)) + '</b></div></div>';
     return '<div class="cc-days"><div class="cc-d">' + d + '</div><div class="cc-dt">天后到期<b>' + esc(st.due.slice(5)) + '</b></div></div>';
   }
   if (st.type === 'pending') {
@@ -658,7 +665,7 @@ function renderBills() {
       logoCh = bankInitial(it.fixed.name);
     }
 
-    var ov = ((st.type === 'unpaid' || st.type === 'funpaid') && st.days < 0);
+    var ov = ((st.type === 'unpaid' || st.type === 'funpaid' || st.type === 'missing') && st.days < 0);
     var dimmed = (st.btnCls === 'done') ? ' dimmed' : '';
     var id = (isCard ? 'c:' : 'f:') + (isCard ? it.card.id : it.fixed.id);
     BOARD[id] = it;
