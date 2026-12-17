@@ -548,13 +548,18 @@ function fixedState(f) {
  *   2 将要出账    → 按出账日
  *   3 已还清      → 沉到最下面
  */
-/* 列表分档：0 要还的（含待录入账单，统一按还款日近→远）
- *          1 还没到日子（账单未出 / 未到提醒日）
- *          2 已还清、本期无账单、下期待还，全部沉底 */
+/* 列表分档（总逻辑：已出账的按还款日排，未出账的按出账日排）
+ * 0 已出账 + 已录入 + 有欠款   → 按还款日
+ * 1 已出账 + 未录入账单        → 按还款日
+ * 2 还没出账（下期账单日未到）  → 按出账日
+ * 3 本期已出账且已还清 / 本期无账单 / 下期待还 → 沉底
+ */
 function boardLevel(st) {
-  if (st.type === 'unpaid' || st.type === 'funpaid' || st.type === 'missing') return 0;
-  if (st.type === 'pending' || st.type === 'fpending') return 1;
-  return 2;
+  if (st.type === 'unpaid' || st.type === 'funpaid') return 0;
+  if (st.type === 'missing') return 1;
+  if (st.type === 'pending' || st.type === 'fpending') return 2;
+  if (st.type === 'cleared' && st.nextIn > 0) return 2;   /* 本期已还，下期账单还没出 */
+  return 3;
 }
 
 function boardItems() {
