@@ -526,7 +526,7 @@ function fixedState(f) {
     if (!nextPaid && dN <= remind) {
       return {
         type: 'fupcoming', fixed: f, period: next, rec: null,
-        amount: 0, label: '下期待还',
+        amount: 0, label: '下期提醒',
         due: dueN, days: dN, mark: dueN.slice(5), markUnit: '天后到期',
         btn: '下期 ' + dueN.slice(5), btnCls: 'done'
       };
@@ -556,6 +556,8 @@ function fixedState(f) {
  */
 function boardLevel(st) {
   if (st.type === 'unpaid' || st.type === 'funpaid') return 0;
+  /* 下期已进入提前提醒窗口：要浮上来提醒，但排在同档「真待还」之后 */
+  if (st.type === 'fupcoming') return 0;
   if (st.type === 'missing') return 1;
   if (st.type === 'pending' || st.type === 'fpending') return 2;
   if (st.type === 'cleared' && st.nextIn > 0) return 2;   /* 本期已还，下期账单还没出 */
@@ -571,16 +573,20 @@ function boardItems() {
     var k = ((st.type === 'cleared' || st.type === 'nopay') && st.nextBill) ? st.nextBill : st.due;
     out.push({
       kind: 'card', card: c, st: st, key: (k || '9999-99-99').slice(0, 10),
-      lv: boardLevel(st)
+      lv: boardLevel(st), sub: 0
     });
   });
   S.fixed.forEach(function (f) {
     var st = fixedState(f);
     if (!st) return;
-    out.push({ kind: 'fixed', fixed: f, st: st, key: (st.due || '9999-99-99').slice(0, 10), lv: boardLevel(st) });
+    out.push({
+      kind: 'fixed', fixed: f, st: st, key: (st.due || '9999-99-99').slice(0, 10),
+      lv: boardLevel(st), sub: st.type === 'fupcoming' ? 1 : 0
+    });
   });
   out.sort(function (a, b) {
     if (a.lv !== b.lv) return a.lv - b.lv;
+    if (a.sub !== b.sub) return a.sub - b.sub;
     return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
   });
   return out;
