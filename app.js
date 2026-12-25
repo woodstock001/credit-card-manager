@@ -468,7 +468,7 @@ function cardState(c) {
  * 四种结果：
  *   funpaid   本期该还了（黄「还款」，算待还）
  *   fpending  本期还没到提醒日（灰）
- *   fupcoming 本期已还、下期已进提醒窗口（灰，只提示，不算待还、不给还款按钮）
+ *   fupcoming 本期已还、下期已进提醒窗口（等同信用卡已出账：带金额、计入待还、灰按钮）
  *   fcleared  本期已还清（灰）
  */
 function fixedState(f) {
@@ -515,7 +515,9 @@ function fixedState(f) {
   }
 
   /* 2. 本期已还 → 看下期有没有进入提前提醒窗口
-   *    注意：下期提醒不算「待还」，不给黄色还款按钮，避免还成本期时点错成下期
+   *    用户口径：固定支出的还款日 = 最晚还款日，提前 remind_days 天 = 免息期起点。
+   *    所以下期一进窗口就等于「已出账」：要显示金额、计入全部待还，
+   *    但不给黄色还款按钮（避免还本期时点成下期），按钮文案写清是哪一期。
    */
   var next = shiftPeriod(cur, 1);
   if (inRange(next)) {
@@ -526,7 +528,7 @@ function fixedState(f) {
     if (!nextPaid && dN <= remind) {
       return {
         type: 'fupcoming', fixed: f, period: next, rec: null,
-        amount: 0, label: '下期提醒',
+        amount: f.amount_cents || 0, label: '下期提醒',
         due: dueN, days: dN, mark: dueN.slice(5), markUnit: '天后到期',
         btn: '下期 ' + dueN.slice(5), btnCls: 'done'
       };
@@ -632,7 +634,7 @@ function renderBills() {
   /* --- 汇总：全部待还 --- */
   var totalDue = 0;
   items.forEach(function (it) {
-    if (it.st.type === 'unpaid' || it.st.type === 'funpaid') totalDue += it.st.amount;
+    if (it.st.type === 'unpaid' || it.st.type === 'funpaid' || it.st.type === 'fupcoming') totalDue += it.st.amount;
   });
   var sd = $('#sumDue');
   if (sd) {
@@ -677,7 +679,8 @@ function renderBills() {
     }
 
     var ov = ((st.type === 'unpaid' || st.type === 'funpaid' || st.type === 'missing') && st.days < 0);
-    var dimmed = (st.btnCls === 'done') ? ' dimmed' : '';
+    /* 下期提醒虽然按钮是灰的，但金额要看清，不整卡变暗 */
+    var dimmed = (st.btnCls === 'done' && st.type !== 'fupcoming') ? ' dimmed' : '';
     var id = (isCard ? 'c:' : 'f:') + (isCard ? it.card.id : it.fixed.id);
     BOARD[id] = it;
 
@@ -712,7 +715,7 @@ function renderBills() {
 /* ---------- 全部待还明细 ---------- */
 function showDueDetail() {
   var items = boardItems().filter(function (it) {
-    return it.st.type === 'unpaid' || it.st.type === 'funpaid';
+    return it.st.type === 'unpaid' || it.st.type === 'funpaid' || it.st.type === 'fupcoming';
   });
   var body = items.length
     ? items.map(function (it) {
